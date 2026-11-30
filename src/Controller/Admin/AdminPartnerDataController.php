@@ -48,6 +48,8 @@ final class AdminPartnerDataController extends AbstractController
         ],
     ];
 
+    private const ALLOWED_API_HOSTS = ['api.open-meteo.com'];
+
     public function __construct(private readonly EntityManagerInterface $em, private readonly ValidatorInterface $validator) {}
 
     #[Route('', name: 'index', methods: ['GET', 'POST'])]
@@ -175,6 +177,24 @@ final class AdminPartnerDataController extends AbstractController
             return [$exception->getMessage()];
         }
 
+        $provider = $item instanceof WeatherLocation ? $item->getProvider() : null;
+
+        $urlFields = [];
+        if ($item instanceof WeatherLocation) {
+            $urlFields[] = trim((string) $item->getBaseUrl() ?? '');
+        } elseif ($item instanceof CemadenStationLink) {
+            $urlFields[] = trim((string) $item->getBaseUrl() ?? '');
+        } elseif ($item instanceof CemadenHidroStationLink) {
+            $urlFields[] = trim((string) $item->getBaseUrl() ?? '');
+            $urlFields[] = trim((string) $item->getLevelBaseUrl() ?? '');
+        }
+
+        foreach ($urlFields as $url) {
+            if ($url !== '' && !$this->isAllowedApiUrl($url, $provider ?? 'open-meteo')) {
+                return ['URL de feed não permitida: ' . $url];
+            }
+        }
+
         $violations = $this->validator->validate($item);
         if (count($violations) > 0) {
             foreach ($violations as $violation) $errors[] = $violation->getPropertyPath() . ': ' . $violation->getMessage();
@@ -191,6 +211,31 @@ final class AdminPartnerDataController extends AbstractController
             return ['Já existe um registro com esse identificador ou coordenadas para este parceiro.'];
         }
         return [];
+    }
+
+    private function isAllowedApiUrl(string $url, string $provider): bool
+    {
+        $parts = parse_url($url);
+
+        if ($parts === false || !isset($parts['host']) || !in_array($parts['scheme'] ?? '', ['http', 'https'], true)) {
+            return false;
+        }
+
+        $host = strtolower($parts['host']);
+
+        if ($host === 'localhost' || $host === '127.0.0.1' || $host === '::1') {
+            return false;
+        }
+
+        if (preg_match('/^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)/', $host)) {
+            return false;
+        }
+
+        if ($provider === 'open-meteo' && !in_array($host, self::ALLOWED_API_HOSTS, true)) {
+            return false;
+        }
+
+        return true;
     }
 
     private function nullable(array $values, string $key): ?string
