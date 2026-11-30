@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('Forbidden');
+}
+
 require_once __DIR__ . '/vendor/autoload.php';
 
 $console = __DIR__ . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'console';
@@ -11,16 +16,13 @@ if (!is_file($console)) {
     exit(1);
 }
 
-$command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($console);
-
 $arguments = array_slice($_SERVER['argv'] ?? [], 1);
+
 if ($arguments === []) {
     $arguments = ['list'];
 }
 
-foreach ($arguments as $argument) {
-    $command .= ' ' . escapeshellarg((string) $argument);
-}
+$command = implode(' ', array_map('escapeshellarg', [PHP_BINARY, $console, ...$arguments]));
 
 passthru($command, $exitCode);
 exit($exitCode);

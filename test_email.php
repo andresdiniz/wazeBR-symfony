@@ -1,15 +1,20 @@
 <?php
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit('Forbidden');
+}
+
 // test_email.php - Script de teste de e-mail
 
 use Symfony\Component\Mailer\Transport;
 use Symfony\Component\Mailer\Mailer;
 use Symfony\Component\Mime\Email;
 
-require_once 'vendor/autoload.php';
+require_once __DIR__ . '/vendor/autoload.php';
 
-// Carregar .env
 $dotenv = new \Symfony\Component\Dotenv\Dotenv();
-$dotenv->load('.env');
+$dotenv->load(__DIR__ . '/.env');
 
 echo "Configurando envio de e-mail de teste.\n";
 
@@ -19,7 +24,7 @@ try {
 
     $email = (new Email())
         ->from(getenv('MAILER_FROM_EMAIL'))
-        ->to('seu-email-teste@exemplo.com')  // <-- COLOQUE SEU E-MAIL AQUI
+        ->to('seu-email-teste@exemplo.com')
         ->subject('Teste de e-mail - WazeBR')
         ->text('Se recebeu este e-mail, o envio está funcionando!');
 
