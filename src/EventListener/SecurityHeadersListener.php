@@ -1,1 +1,44 @@
-<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\EventListener;\n\nuse Symfony\\Component\\HttpKernel\\Event\\ResponseEvent;\nuse Symfony\\Component\\HttpKernel\\KernelEvents;\nuse Symfony\\Component\\EventDispatcher\\EventSubscriberInterface;\n\nfinal class SecurityHeadersListener implements EventSubscriberInterface\n{\n    public function onKernelResponse(ResponseEvent $event): void\n    {\n        $response = $event->getResponse();\n        $headers = $response->headers;\n\n        // Remove headers que expõem tecnologia\n        $headers->remove('X-Powered-By');\n        $headers->remove('X-Debug-Token');\n        $headers->remove('X-Debug-Token-Link');\n        $headers->remove('Server');\n        $headers->remove('X-Symfony-Version');\n        $headers->remove('X-Version');\n\n        // Adiciona headers de segurança\n        $headers->set('X-Frame-Options', 'DENY');\n        $headers->set('X-Content-Type-Options', 'nosniff');\n        $headers->set('Referrer-Policy', 'no-referrer');\n        $headers->set('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; font-src 'self' https:; connect-src 'self' https:; frame-ancestors 'none'");\n    }\n\n    public static function getSubscribedEvents(): array\n    {\n        return [\n            KernelEvents::RESPONSE => ['onKernelResponse', 255],\n        ];\n    }\n}\n
+<?php
+
+declare(strict_types=1);
+
+namespace App\EventListener;
+
+use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\KernelEvents;
+
+final class SecurityHeadersListener implements EventSubscriberInterface
+{
+    public function onKernelResponse(ResponseEvent $event): void
+    {
+        if (!$event->isMainRequest()) {
+            return;
+        }
+
+        $response = $event->getResponse();
+        $headers = $response->headers;
+
+        $headers->remove('X-Powered-By');
+        $headers->remove('X-Debug-Token');
+        $headers->remove('X-Debug-Token-Link');
+        $headers->remove('Server');
+        $headers->remove('X-Symfony-Version');
+        $headers->remove('X-Version');
+
+        $headers->set('X-Frame-Options', 'DENY');
+        $headers->set('X-Content-Type-Options', 'nosniff');
+        $headers->set('Referrer-Policy', 'no-referrer');
+        $headers->set(
+            'Content-Security-Policy',
+            "default-src 'self'; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; font-src 'self' https:; connect-src 'self' https:; frame-ancestors 'none'"
+        );
+    }
+
+    public static function getSubscribedEvents(): array
+    {
+        return [
+            KernelEvents::RESPONSE => ['onKernelResponse', 255],
+        ];
+    }
+}
