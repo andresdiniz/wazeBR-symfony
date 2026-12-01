@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repository;
 
 use App\Entity\Partner;
+use App\Service\PolylineGeometry;
 use Doctrine\DBAL\Connection;
 
 /**
@@ -35,8 +36,10 @@ final class JamRepository
      */
     private const GEO_CELL_DEG = 0.009; // ≈ 1 km
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly PolylineGeometry $polyline,
+    ) {
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -117,61 +120,56 @@ final class JamRepository
     // ═══════════════════════════════════════════════════════════════════
 
     /** @return array<string,mixed>|null */
-    /** @return array<string,mixed>|null */
-public function findJamById(int $id, ?Partner $partner): ?array
-{
-    $pf     = '';
-    $params = ['id' => $id];
+    public function findJamById(int $id, ?Partner $partner): ?array
+    {
+        $pf     = '';
+        $params = ['id' => $id];
 
-    if ($partner !== null) {
-        $pf             = ' AND j.partner_id = :pid';
-        $params['pid']  = $partner->getId();
-    }
-
-    // ⚠️ NÃO filtra por is_active: o /jams/{id} é página de DETALHE,
-    // inclusive para registros já desativados (link vindo do histórico).
-    $row = $this->connection->executeQuery(
-        "SELECT
-            j.id, j.uuid, j.street, j.city, j.country,
-            j.level, j.delay, j.length, j.speed_kmh,
-            j.line_points, j.line,
-            j.collected_at, j.last_seen_at, j.deactivated_at,
-            j.is_active,
-            " . self::sqlBlocked('j') . " AS is_blocked,
-            " . self::sqlStale('j')   . " AS is_stale
-         FROM waze_jams j
-         WHERE j.id = :id {$pf}
-         LIMIT 1",
-        $params
-    )->fetchAssociative();
-
-    if ($row === false) {
-        return null;
-    }
-
-    $mapped              = $this->mapRow($row);
-    $mapped['isActive']  = (bool) ($row['is_active'] ?? true);
-    $mapped['deactivatedAt'] = $this->toIso($row['deactivated_at'] ?? null);
-
-    // Reconstrói path
-    $line = $row['line'];
-    if (is_string($line)) {
-        $decoded = json_decode($line, true);
-        $line    = is_array($decoded) ? $decoded : [];
-    }
-
-    $path = [];
-    foreach ((is_array($line) ? $line : []) as $pt) {
-        if (is_array($pt) && isset($pt['x'], $pt['y'])) {
-            $path[] = [(float) $pt['y'], (float) $pt['x']];
-        } elseif (is_array($pt) && count($pt) >= 2) {
-            $path[] = [(float) $pt[1], (float) $pt[0]];
+        if ($partner !== null) {
+            $pf             = ' AND j.partner_id = :pid';
+            $params['pid']  = $partner->getId();
         }
-    }
-    $mapped['path'] = $path;
 
-    return $mapped;
-}
+        // ⚠️ NÃO filtra por is_active: o /jams/{id} é página de DETALHE,
+        // inclusive para registros já desativados (link vindo do histórico).
+        $row = $this->connection->executeQuery(
+            "SELECT
+                j.id, j.uuid, j.street, j.city, j.country,
+                j.level, j.delay, j.length, j.speed_kmh,
+                j.line_points, j.line, j.line_polyline, j.line_encoding,
+                j.collected_at, j.last_seen_at, j.deactivated_at,
+                j.is_active,
+                " . self::sqlBlocked('j') . " AS is_blocked,
+                " . self::sqlStale('j')   . " AS is_stale
+             FROM waze_jams j
+             WHERE j.id = :id {$pf}
+             LIMIT 1",
+            $params
+        )->fetchAssociative();
+
+        if ($row === false) {
+            return null;
+        }
+
+        $mapped              = $this->mapRow($row);
+        $mapped['isActive']  = (bool) ($row['is_active'] ?? true);
+        $mapped['deactivatedAt'] = $this->toIso($row['deactivated_at'] ?? null);
+
+        // Reconstrói path
+        $line = $this->decodeLine($row);
+
+        $path = [];
+        foreach ($line as $pt) {
+            if (is_array($pt) && isset($pt['x'], $pt['y'])) {
+                $path[] = [(float) $pt['y'], (float) $pt['x']];
+            } elseif (is_array($pt) && count($pt) >= 2) {
+                $path[] = [(float) $pt[1], (float) $pt[0]];
+            }
+        }
+        $mapped['path'] = $path;
+
+        return $mapped;
+    }
 
     /**
      * Alertas próximos de um único jam.
@@ -879,13 +877,13 @@ public function findJamById(int $id, ?Partner $partner): ?array
         $rows = $this->connection->executeQuery(
             "SELECT
                 j.id, j.level, j.delay, j.length, j.speed_kmh,
-                j.street, j.city, j.line,
+                j.street, j.city, j.line, j.line_polyline, j.line_encoding,
                 ({$blocked}) AS is_blocked,
                 ({$stale})   AS is_stale
              FROM waze_jams j
              {$where}
                AND j.is_active = 1
-               AND j.line IS NOT NULL
+               AND (j.line IS NOT NULL OR j.line_polyline IS NOT NULL)
              ORDER BY is_blocked DESC, is_stale ASC, j.level DESC, j.delay DESC
              LIMIT " . self::MAP_LIMIT,
             $params
@@ -893,12 +891,8 @@ public function findJamById(int $id, ?Partner $partner): ?array
 
         $out = [];
         foreach ($rows as $r) {
-            $line = $r['line'];
-            if (is_string($line)) {
-                $decoded = json_decode($line, true);
-                $line    = is_array($decoded) ? $decoded : [];
-            }
-            if (!is_array($line) || $line === []) {
+            $line = $this->decodeLine($r);
+            if ($line === []) {
                 continue;
             }
 
@@ -932,6 +926,26 @@ public function findJamById(int $id, ?Partner $partner): ?array
             'center' => $this->computeCenter($out),
             'jams'   => $out,
         ];
+    }
+
+    /**
+     * @param array<string,mixed> $row
+     * @return array<int, array{x: float, y: float}>
+     */
+    private function decodeLine(array $row): array
+    {
+        if (($row['line_encoding'] ?? 'json') === 'polyline5') {
+            return $this->polyline->decode((string) ($row['line_polyline'] ?? ''));
+        }
+
+        $line = $row['line'] ?? null;
+
+        if (is_string($line)) {
+            $decoded = json_decode($line, true);
+            $line = is_array($decoded) ? $decoded : [];
+        }
+
+        return is_array($line) ? $line : [];
     }
 
     private function computeCenter(array $jams): array
