@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repository;
 
 use App\Entity\Partner;
+use App\Service\PolylineGeometry;
 use Doctrine\DBAL\Connection;
 
 /**
@@ -33,8 +34,10 @@ final class JamHistoryRepository
     private const CORRELATION_SAMPLE = 400;
     private const TIMEZONE           = 'America/Sao_Paulo';
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly PolylineGeometry $polyline,
+    ) {
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -582,7 +585,8 @@ final class JamHistoryRepository
             "SELECT
                 j.id, j.uuid, j.street, j.city, j.country,
                 j.level, j.delay, j.length, j.speed_kmh, j.line_points,
-                j.line, j.collected_at, j.last_seen_at, j.is_active,
+                j.line, j.line_polyline, j.line_encoding,
+                j.collected_at, j.last_seen_at, j.is_active,
                 ({$blocked}) AS is_blocked,
                 ({$stale})   AS is_stale,
                 TIMESTAMPDIFF(MINUTE, j.collected_at, j.last_seen_at) AS duration_min
@@ -603,12 +607,8 @@ final class JamHistoryRepository
         $delay = (int) $r['delay'];
 
         $path = [];
-        $line = $r['line'] ?? null;
-        if (is_string($line)) {
-            $decoded = json_decode($line, true);
-            $line    = is_array($decoded) ? $decoded : [];
-        }
-        foreach ((is_array($line) ? $line : []) as $pt) {
+        $line = $this->decodeLine($r);
+        foreach ($line as $pt) {
             if (is_array($pt) && isset($pt['x'], $pt['y'])) {
                 $path[] = [(float) $pt['y'], (float) $pt['x']];
             } elseif (is_array($pt) && count($pt) >= 2) {
@@ -890,12 +890,13 @@ final class JamHistoryRepository
             "SELECT
                 j.id, j.uuid, j.street, j.city, j.country,
                 j.level, j.delay, j.length, j.speed_kmh, j.line_points,
-                j.line, j.collected_at, j.last_seen_at, j.is_active,
+                j.line, j.line_polyline, j.line_encoding,
+                j.collected_at, j.last_seen_at, j.is_active,
                 ({$blocked}) AS is_blocked,
                 ({$stale})   AS is_stale
              FROM waze_jams j
              {$where}
-               AND j.line IS NOT NULL
+               AND (j.line IS NOT NULL OR j.line_polyline IS NOT NULL)
                AND j.level >= 3
              ORDER BY j.collected_at DESC
              LIMIT " . (int) $limit,
@@ -909,6 +910,22 @@ final class JamHistoryRepository
     // ═══════════════════════════════════════════════════════════════════
     // GEOMETRIA
     // ═══════════════════════════════════════════════════════════════════
+
+    private function decodeLine(array $row): array
+    {
+        if (($row['line_encoding'] ?? 'json') === 'polyline5') {
+            return $this->polyline->decode((string) ($row['line_polyline'] ?? ''));
+        }
+
+        $line = $row['line'] ?? null;
+
+        if (is_string($line)) {
+            $decoded = json_decode($line, true);
+            $line = is_array($decoded) ? $decoded : [];
+        }
+
+        return is_array($line) ? $line : [];
+    }
 
     private function minDistanceSqToPolyline(float $lat, float $lng, array $path): float
     {
