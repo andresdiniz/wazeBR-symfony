@@ -7,6 +7,7 @@ namespace App\Repository;
 use App\Entity\Partner;
 use App\Entity\User;
 use App\Entity\WazeAlert;
+use App\Service\PolylineGeometry;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
@@ -24,8 +25,11 @@ final class DashboardRepository extends ServiceEntityRepository
     /** Memoização por requisição: evita repetir a mesma query dentro de um getDashboardStats(). */
     private array $memo = [];
 
-    public function __construct(ManagerRegistry $registry, private readonly CacheInterface $cache)
-    {
+    public function __construct(
+        ManagerRegistry $registry,
+        private readonly CacheInterface $cache,
+        private readonly PolylineGeometry $polyline,
+    ) {
         parent::__construct($registry, WazeAlert::class);
         $this->connection = $registry->getConnection();
     }
@@ -144,26 +148,26 @@ final class DashboardRepository extends ServiceEntityRepository
     }
 
     private function resolveDateFrom(string $period): ?\DateTimeImmutable
-{
-    if ($period === 'all') return null;
+    {
+        if ($period === 'all') return null;
 
-    // Períodos são calculados no fuso do usuário (Brasil).
-    // Sem isso, "Hoje" começaria às 21h do dia anterior (meia-noite UTC).
-    $tzLocal = new \DateTimeZone('America/Sao_Paulo');
-    $tzUtc   = new \DateTimeZone('UTC');
+        // Períodos são calculados no fuso do usuário (Brasil).
+        // Sem isso, "Hoje" começaria às 21h do dia anterior (meia-noite UTC).
+        $tzLocal = new \DateTimeZone('America/Sao_Paulo');
+        $tzUtc   = new \DateTimeZone('UTC');
 
-    $now = new \DateTimeImmutable('now', $tzLocal);
+        $now = new \DateTimeImmutable('now', $tzLocal);
 
-    $from = match ($period) {
-        'today' => $now->setTime(0, 0),
-        'week'  => $now->modify('-7 days'),
-        'month' => $now->modify('-30 days'),
-        'year'  => $now->modify('-365 days'),
-        default => null,
-    };
+        $from = match ($period) {
+            'today' => $now->setTime(0, 0),
+            'week'  => $now->modify('-7 days'),
+            'month' => $now->modify('-30 days'),
+            'year'  => $now->modify('-365 days'),
+            default => null,
+        };
 
-    return $from?->setTimezone($tzUtc);
-}
+        return $from?->setTimezone($tzUtc);
+    }
 
     /**
      * Constrói WHERE + params para as queries do dashboard.
@@ -255,77 +259,76 @@ final class DashboardRepository extends ServiceEntityRepository
     }
 
     /** @param array<string,mixed> $filters */
-    /** @param array<string,mixed> $filters */
-private function computeTotals(?Partner $partner, array $filters): array
-{
-    [$wAlerts, $pAlerts]     = $this->buildWhere($partner, $filters, 'collected_at', 'partner_id', 'city', true);
-    [$wJams,   $pJams]       = $this->buildWhere($partner, $filters, 'collected_at', 'partner_id', 'city', true, ['street', 'city']);
-    [$wWeather,$pWeather]    = $this->buildWhere($partner, $filters, 'observed_at', 'partner_id', '', false, []);
-    [$wCams,   $pCams]       = $this->buildWhere($partner, [], 'created_at', 'partner_id', '', false, []);
-    [$wStations, $pStations] = $this->buildWhere($partner, [], 'created_at', 'partner_id', '', false, []);
+    private function computeTotals(?Partner $partner, array $filters): array
+    {
+        [$wAlerts, $pAlerts]     = $this->buildWhere($partner, $filters, 'collected_at', 'partner_id', 'city', true);
+        [$wJams,   $pJams]       = $this->buildWhere($partner, $filters, 'collected_at', 'partner_id', 'city', true, ['street', 'city']);
+        [$wWeather,$pWeather]    = $this->buildWhere($partner, $filters, 'observed_at', 'partner_id', '', false, []);
+        [$wCams,   $pCams]       = $this->buildWhere($partner, [], 'created_at', 'partner_id', '', false, []);
+        [$wStations, $pStations] = $this->buildWhere($partner, [], 'created_at', 'partner_id', '', false, []);
 
-    // Merge de params é seguro: os valores (partner_id, date_from, city, q) são idênticos
-    // entre os branches. `exclude_re` só existe no branch de alerts; DBAL ignora params
-    // não referenciados em cada subquery.
-    $allParams = array_merge($pAlerts, $pJams, $pWeather, $pCams, $pStations);
+        // Merge de params é seguro: os valores (partner_id, date_from, city, q) são idênticos
+        // entre os branches. `exclude_re` só existe no branch de alerts; DBAL ignora params
+        // não referenciados em cada subquery.
+        $allParams = array_merge($pAlerts, $pJams, $pWeather, $pCams, $pStations);
 
-    // Uma única round-trip ao banco em vez de 5.
-    $sql = "
-        SELECT
-            (SELECT COUNT(*) FROM waze_alerts t WHERE $wAlerts) AS alerts_total,
-            (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_alerts t WHERE $wAlerts) AS alerts_active,
-            (SELECT COUNT(*) FROM waze_jams t WHERE $wJams) AS jams_total,
-            (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_jams t WHERE $wJams) AS jams_active,
-            (SELECT AVG(t.delay) FROM waze_jams t WHERE $wJams) AS jams_avg_delay,
-            (SELECT AVG(t.level) FROM waze_jams t WHERE $wJams) AS jams_avg_level,
-            (SELECT COUNT(*) FROM weather_observation t WHERE $wWeather) AS weather_total,
-            (SELECT COUNT(*) FROM partner_camera_link t WHERE $wCams) AS cameras_total,
-            (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM partner_camera_link t WHERE $wCams) AS cameras_active,
-            (SELECT COUNT(*) FROM cemaden_station_link t WHERE $wStations) AS stations_total
-    ";
+        // Uma única round-trip ao banco em vez de 5.
+        $sql = "
+            SELECT
+                (SELECT COUNT(*) FROM waze_alerts t WHERE $wAlerts) AS alerts_total,
+                (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_alerts t WHERE $wAlerts) AS alerts_active,
+                (SELECT COUNT(*) FROM waze_jams t WHERE $wJams) AS jams_total,
+                (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_jams t WHERE $wJams) AS jams_active,
+                (SELECT AVG(t.delay) FROM waze_jams t WHERE $wJams) AS jams_avg_delay,
+                (SELECT AVG(t.level) FROM waze_jams t WHERE $wJams) AS jams_avg_level,
+                (SELECT COUNT(*) FROM weather_observation t WHERE $wWeather) AS weather_total,
+                (SELECT COUNT(*) FROM partner_camera_link t WHERE $wCams) AS cameras_total,
+                (SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM partner_camera_link t WHERE $wCams) AS cameras_active,
+                (SELECT COUNT(*) FROM cemaden_station_link t WHERE $wStations) AS stations_total
+        ";
 
-    try {
-        $row = $this->connection->executeQuery($sql, $allParams)->fetchAssociative() ?: [];
-    } catch (\Throwable $e) {
-        // Fallback defensivo: se a versão do DBAL não aceitar params extras
-        // em subqueries com WHERE reutilizadas, cai para o caminho antigo.
-        $row = [
-            'alerts_total'    => $this->scalar("SELECT COUNT(*) FROM waze_alerts t WHERE $wAlerts", $pAlerts),
-            'alerts_active'   => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_alerts t WHERE $wAlerts", $pAlerts),
-            'jams_total'      => $this->scalar("SELECT COUNT(*) FROM waze_jams t WHERE $wJams", $pJams),
-            'jams_active'     => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_jams t WHERE $wJams", $pJams),
-            'jams_avg_delay'  => $this->scalar("SELECT AVG(t.delay) FROM waze_jams t WHERE $wJams", $pJams),
-            'jams_avg_level'  => $this->scalar("SELECT AVG(t.level) FROM waze_jams t WHERE $wJams", $pJams),
-            'weather_total'   => $this->scalar("SELECT COUNT(*) FROM weather_observation t WHERE $wWeather", $pWeather),
-            'cameras_total'   => $this->scalar("SELECT COUNT(*) FROM partner_camera_link t WHERE $wCams", $pCams),
-            'cameras_active'  => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM partner_camera_link t WHERE $wCams", $pCams),
-            'stations_total'  => $this->scalar("SELECT COUNT(*) FROM cemaden_station_link t WHERE $wStations", $pStations),
+        try {
+            $row = $this->connection->executeQuery($sql, $allParams)->fetchAssociative() ?: [];
+        } catch (\Throwable $e) {
+            // Fallback defensivo: se a versão do DBAL não aceitar params extras
+            // em subqueries com WHERE reutilizadas, cai para o caminho antigo.
+            $row = [
+                'alerts_total'    => $this->scalar("SELECT COUNT(*) FROM waze_alerts t WHERE $wAlerts", $pAlerts),
+                'alerts_active'   => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_alerts t WHERE $wAlerts", $pAlerts),
+                'jams_total'      => $this->scalar("SELECT COUNT(*) FROM waze_jams t WHERE $wJams", $pJams),
+                'jams_active'     => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM waze_jams t WHERE $wJams", $pJams),
+                'jams_avg_delay'  => $this->scalar("SELECT AVG(t.delay) FROM waze_jams t WHERE $wJams", $pJams),
+                'jams_avg_level'  => $this->scalar("SELECT AVG(t.level) FROM waze_jams t WHERE $wJams", $pJams),
+                'weather_total'   => $this->scalar("SELECT COUNT(*) FROM weather_observation t WHERE $wWeather", $pWeather),
+                'cameras_total'   => $this->scalar("SELECT COUNT(*) FROM partner_camera_link t WHERE $wCams", $pCams),
+                'cameras_active'  => $this->scalar("SELECT SUM(CASE WHEN t.is_active = 1 THEN 1 ELSE 0 END) FROM partner_camera_link t WHERE $wCams", $pCams),
+                'stations_total'  => $this->scalar("SELECT COUNT(*) FROM cemaden_station_link t WHERE $wStations", $pStations),
+            ];
+        }
+
+        $em = $this->getEntityManager();
+
+        return [
+            'alerts'         => (int) ($row['alerts_total'] ?? 0),
+            'alerts_active'  => (int) ($row['alerts_active'] ?? 0),
+            'jams'           => (int) ($row['jams_total'] ?? 0),
+            'jams_active'    => (int) ($row['jams_active'] ?? 0),
+            'jams_avg_delay' => (float) ($row['jams_avg_delay'] ?? 0),
+            'jams_avg_level' => (float) ($row['jams_avg_level'] ?? 0),
+            'weather'        => (int) ($row['weather_total'] ?? 0),
+            'cameras'        => (int) ($row['cameras_total'] ?? 0),
+            'cameras_active' => (int) ($row['cameras_active'] ?? 0),
+            'stations'       => (int) ($row['stations_total'] ?? 0),
+            'partners'       => (int) $em->getRepository(Partner::class)->count([]),
+            'users'          => (int) $em->getRepository(User::class)->count([]),
         ];
     }
 
-    $em = $this->getEntityManager();
-
-    return [
-        'alerts'         => (int) ($row['alerts_total'] ?? 0),
-        'alerts_active'  => (int) ($row['alerts_active'] ?? 0),
-        'jams'           => (int) ($row['jams_total'] ?? 0),
-        'jams_active'    => (int) ($row['jams_active'] ?? 0),
-        'jams_avg_delay' => (float) ($row['jams_avg_delay'] ?? 0),
-        'jams_avg_level' => (float) ($row['jams_avg_level'] ?? 0),
-        'weather'        => (int) ($row['weather_total'] ?? 0),
-        'cameras'        => (int) ($row['cameras_total'] ?? 0),
-        'cameras_active' => (int) ($row['cameras_active'] ?? 0),
-        'stations'       => (int) ($row['stations_total'] ?? 0),
-        'partners'       => (int) $em->getRepository(Partner::class)->count([]),
-        'users'          => (int) $em->getRepository(User::class)->count([]),
-    ];
-}
-
-/** Executa uma query escalar; usado apenas no fallback do computeTotals. */
-private function scalar(string $sql, array $params): mixed
-{
-    return $this->connection->executeQuery($sql, $params)->fetchOne();
-}
+    /** Executa uma query escalar; usado apenas no fallback do computeTotals. */
+    private function scalar(string $sql, array $params): mixed
+    {
+        return $this->connection->executeQuery($sql, $params)->fetchOne();
+    }
 
     /** @param array<string,mixed> $filters */
     private function getKpis(?Partner $partner, array $filters): array
@@ -1177,9 +1180,11 @@ private function scalar(string $sql, array $params): mixed
     {
         [$w, $p] = $this->buildWhere($partner, $filters, 'collected_at', 'partner_id', 'city', true, ['street', 'city']);
         $rows = $this->connection->executeQuery(
-            "SELECT t.id, t.uuid, t.level, t.street, t.city, t.line, t.delay, t.length, t.speed_kmh
+            "SELECT t.id, t.uuid, t.level, t.street, t.city, t.line, t.line_polyline, t.line_encoding,
+                    t.delay, t.length, t.speed_kmh
              FROM waze_jams t
-             WHERE $w AND t.is_active = 1 AND t.line IS NOT NULL
+             WHERE $w AND t.is_active = 1
+               AND (t.line IS NOT NULL OR t.line_polyline IS NOT NULL)
              ORDER BY t.collected_at DESC
              LIMIT 400",
             $p
@@ -1187,12 +1192,8 @@ private function scalar(string $sql, array $params): mixed
 
         $out = [];
         foreach ($rows as $r) {
-            $line = $r['line'];
-            if (is_string($line)) {
-                $decoded = json_decode($line, true);
-                $line    = is_array($decoded) ? $decoded : [];
-            }
-            if (!is_array($line) || $line === []) continue;
+            $line = $this->decodeLine($r);
+            if ($line === []) continue;
 
             $normalized = [];
             foreach ($line as $point) {
@@ -1217,6 +1218,28 @@ private function scalar(string $sql, array $params): mixed
             ];
         }
         return $out;
+    }
+
+    /**
+     * Decodifica a geometria do jam: polyline5 quando disponível; JSON legado como fallback.
+     *
+     * @param array<string,mixed> $row
+     * @return array<int,mixed>
+     */
+    private function decodeLine(array $row): array
+    {
+        if (($row['line_encoding'] ?? 'json') === 'polyline5') {
+            return $this->polyline->decode((string) ($row['line_polyline'] ?? ''));
+        }
+
+        $line = $row['line'] ?? null;
+
+        if (is_string($line)) {
+            $decoded = json_decode($line, true);
+            $line = is_array($decoded) ? $decoded : [];
+        }
+
+        return is_array($line) ? $line : [];
     }
 
     private function getMapCameras(?Partner $partner): array
