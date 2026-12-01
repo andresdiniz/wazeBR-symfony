@@ -23,6 +23,7 @@ final class WazeFeedSynchronizer
         private readonly WazeAlertRepository $alertRepository,
         private readonly WazeJamRepository $jamRepository,
         private readonly TvNotifier $tvNotifier,
+        private readonly PolylineGeometry $polylineGeometry,
     ) {
     }
 
@@ -405,14 +406,22 @@ final class WazeFeedSynchronizer
                 }
             }
 
+            $line = is_array($data['line'] ?? null)
+                ? $data['line']
+                : [];
+
             $jam
                 ->setJamId((int) (
                     $data['id'] ?? 0
                 ))
-                ->setLine(
-                    is_array($data['line'] ?? null)
-                        ? $data['line']
-                        : [],
+                ->setLine($line)
+                ->setLinePolyline(
+                    $line === []
+                        ? null
+                        : $this->polylineGeometry->encode($line),
+                )
+                ->setLineEncoding(
+                    $line === [] ? 'json' : 'polyline5',
                 )
                 ->setSpeed((float) (
                     $data['speed'] ?? 0

@@ -38,6 +38,12 @@ class WazeJam
     #[ORM\Column(type: Types::JSON, nullable: true)]
     private ?array $line = null;
 
+    #[ORM\Column(type: Types::TEXT, length: 16777215, nullable: true)]
+    private ?string $linePolyline = null;
+
+    #[ORM\Column(length: 20, options: ['default' => 'json'])]
+    private string $lineEncoding = 'json';
+
     #[ORM\Column(type: Types::SMALLINT)]
     private int $linePoints = 0;
 
@@ -148,6 +154,30 @@ class WazeJam
     {
         $this->line = $line;
         $this->linePoints = count($line ?? []);
+
+        return $this;
+    }
+
+    public function getLinePolyline(): ?string
+    {
+        return $this->linePolyline;
+    }
+
+    public function setLinePolyline(?string $linePolyline): static
+    {
+        $this->linePolyline = $linePolyline;
+
+        return $this;
+    }
+
+    public function getLineEncoding(): string
+    {
+        return $this->lineEncoding;
+    }
+
+    public function setLineEncoding(string $lineEncoding): static
+    {
+        $this->lineEncoding = $lineEncoding;
 
         return $this;
     }
