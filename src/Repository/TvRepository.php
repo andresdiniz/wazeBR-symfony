@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Repository;
 
 use App\Entity\Partner;
+use App\Service\PolylineGeometry;
 use Doctrine\DBAL\Connection;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
 
@@ -20,6 +21,7 @@ use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
  *    rain.stations
  *  - Rotas TVT: compara time atual vs. historic_time de 30 dias
  *  - Fix: alias `current_time` renomeado (CURRENT_TIME é função built-in no MariaDB)
+ *  - Polyline: loadMap lê geometria em encoded polyline com fallback JSON
  */
 final class TvRepository
 {
@@ -59,6 +61,7 @@ final class TvRepository
     public function __construct(
         private readonly Connection $connection,
         private readonly ParameterBagInterface $params,
+        private readonly PolylineGeometry $polyline,
     ) {
     }
 
@@ -447,11 +450,11 @@ final class TvRepository
         )->fetchAllAssociative();
 
         $jams = $this->connection->executeQuery(
-            "SELECT id, level, street, city, line, delay, length
+            "SELECT id, level, street, city, line, line_polyline, line_encoding, delay, length
              FROM waze_jams
              WHERE is_active = 1
                AND level >= " . self::JAMS_MAP_MIN_LEVEL . "
-               AND line IS NOT NULL
+               AND (line IS NOT NULL OR line_polyline IS NOT NULL)
                {$pf}
              ORDER BY level DESC, delay DESC
              LIMIT 100",
@@ -460,12 +463,8 @@ final class TvRepository
 
         $jamsOut = [];
         foreach ($jams as $j) {
-            $line = $j['line'];
-            if (is_string($line)) {
-                $decoded = json_decode($line, true);
-                $line = is_array($decoded) ? $decoded : [];
-            }
-            if (!is_array($line) || $line === []) continue;
+            $line = $this->decodeLine($j);
+            if ($line === []) continue;
 
             $normalized = [];
             foreach ($line as $pt) {
@@ -505,6 +504,22 @@ final class TvRepository
             'alerts' => $alertsOut,
             'jams'   => $jamsOut,
         ];
+    }
+
+    private function decodeLine(array $row): array
+    {
+        if (($row['line_encoding'] ?? 'json') === 'polyline5') {
+            return $this->polyline->decode((string) ($row['line_polyline'] ?? ''));
+        }
+
+        $line = $row['line'] ?? null;
+
+        if (is_string($line)) {
+            $decoded = json_decode($line, true);
+            $line = is_array($decoded) ? $decoded : [];
+        }
+
+        return is_array($line) ? $line : [];
     }
 
     private function computeHotZone(array $alerts): array
